@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 打包中间物与产物（exe 约 115MB，超过 GitHub 单文件 100MB 限制，发布请走 Releases）
+build/
+dist/
+*.spec
+build.log
+python/release/
+python/dist/
+
+# 本地数据（个人成绩库与导出文件）
+score.db
+score.db-journal
+python/score.db
+export/
+python/export/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
