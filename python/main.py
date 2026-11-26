@@ -88,6 +88,28 @@ def with_alpha(hex_color: str, opacity: float) -> str:
     return ft.Colors.with_opacity(opacity, hex_color)
 
 
+def tidy_num(v, digits: int = 2):
+    """把数值规整为 int（整数值）或保留至多 digits 位的小数"""
+    try:
+        f = round(float(v), digits)
+    except (TypeError, ValueError):
+        return v
+    return int(f) if abs(f - round(f)) < 1e-9 else f
+
+
+def fmt_num(v, digits: int = 2) -> str:
+    """展示用数值格式：整数不带小数点，小数去掉末尾多余的 0"""
+    if v is None:
+        return "—"
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if abs(f - round(f)) < 1e-9:
+        return str(int(round(f)))
+    return f"{f:.{digits}f}".rstrip("0").rstrip(".")
+
+
 def icon(name: str, fallback=None):
     return getattr(ft.Icons, name, fallback or ft.Icons.CIRCLE)
 
@@ -193,22 +215,22 @@ CREATE TABLE IF NOT EXISTS exam_record (
     exam_name TEXT NOT NULL,
     exam_date TEXT NOT NULL,
     remark TEXT,
-    chinese INTEGER,
+    chinese REAL,
     chinese_rank INTEGER,
-    math INTEGER,
+    math REAL,
     math_rank INTEGER,
-    english INTEGER,
+    english REAL,
     english_rank INTEGER,
-    physics INTEGER,
+    physics REAL,
     physics_rank INTEGER,
-    chem_raw INTEGER,
-    chem_final INTEGER,
+    chem_raw REAL,
+    chem_final REAL,
     chem_rank INTEGER,
-    bio_raw INTEGER,
-    bio_final INTEGER,
+    bio_raw REAL,
+    bio_final REAL,
     bio_rank INTEGER,
-    total_raw INTEGER,
-    total_final INTEGER,
+    total_raw REAL,
+    total_final REAL,
     total_rank INTEGER
 );
 """
@@ -262,31 +284,24 @@ def delete_record(record_id: int) -> None:
         conn.execute("DELETE FROM exam_record WHERE id=?", (record_id,))
 
 
-def calc_totals(data: dict) -> tuple[int | None, int | None]:
-    """返回 (赋前总分, 赋后总分)，缺字段则为 None"""
-    finals = [data.get("chinese"), data.get("math"), data.get("english"), data.get("physics")]
+def calc_totals(data: dict) -> tuple[int | float | None, int | float | None]:
+    """返回 (赋前总分, 赋后总分)，缺字段则为 None；支持小数分"""
+    def val(key):
+        v = data.get(key)
+        return None if v is None else float(v)
+
+    finals = [val("chinese"), val("math"), val("english"), val("physics")]
     if any(v is None for v in finals):
         return None, None
-    total_final = sum(int(v) for v in finals)
+    total_final = sum(finals)
     total_raw = total_final
-    if data.get("chem_final") is not None:
-        total_final += int(data["chem_final"])
-    else:
-        total_final = None
-    if data.get("bio_final") is not None and total_final is not None:
-        total_final += int(data["bio_final"])
-    else:
-        total_final = None
 
-    if data.get("chem_raw") is not None:
-        total_raw += int(data["chem_raw"])
-    else:
-        total_raw = None
-    if data.get("bio_raw") is not None and total_raw is not None:
-        total_raw += int(data["bio_raw"])
-    else:
-        total_raw = None
-    return total_raw, total_final
+    chem_f, bio_f = val("chem_final"), val("bio_final")
+    total_final = None if (chem_f is None or bio_f is None) else total_final + chem_f + bio_f
+    chem_r, bio_r = val("chem_raw"), val("bio_raw")
+    total_raw = None if (chem_r is None or bio_r is None) else total_raw + chem_r + bio_r
+
+    return tidy_num(total_raw), tidy_num(total_final)
 
 # ----------------------------------------------------------------------------
 # Plotly 图表（用于 PNG / PDF 导出，配色与 UI 一致）
@@ -299,7 +314,7 @@ def series_color(pal: dict, color_key: str) -> str:
 
 def tooltip_value_line(spec: dict, label: str, val) -> str:
     """悬浮提示里的数值行：分数显示本次成绩，排名显示本次排名"""
-    v = int(val) if float(val).is_integer() else round(float(val), 1)
+    v = fmt_num(val)
     if spec["rank"]:
         return f"排名：{v}"
     if len(spec["series"]) > 1:
@@ -911,7 +926,7 @@ class ScoreTrackerApp:
         pal = self.pal
 
         def fmt(v):
-            return "—" if v is None else str(v)
+            return fmt_num(v)
 
         rows = [
             ft.Text("考试详情", size=16, weight=ft.FontWeight.W_600, color=pal["text"]),
@@ -1036,7 +1051,7 @@ class ScoreTrackerApp:
         def cell(v, color=None, weight=None, width=64):
             return ft.DataCell(ft.Container(
                 width=width, alignment=ft.alignment.center,
-                content=ft.Text("—" if v is None else str(v), size=11.5,
+                content=ft.Text(fmt_num(v), size=11.5,
                                 color=color or pal["text2"], weight=weight,
                                 text_align=ft.TextAlign.CENTER)))
 
@@ -1238,6 +1253,9 @@ class ScoreTrackerApp:
         ])
 
         def submit(e):
+            for f in fields.values():
+                if f.error_text:
+                    f.error_text = ""
             data, errors = self._collect_form(fields)
             if errors:
                 for key, msg in errors.items():
@@ -1292,14 +1310,15 @@ class ScoreTrackerApp:
                     "bio_raw", "bio_final"):
             if key in fields:
                 try:
-                    data[key] = int(fields[key].value) if str(fields[key].value).strip() else None
+                    raw_val = str(fields[key].value).strip()
+                    data[key] = float(raw_val) if raw_val else None
                 except Exception:
                     data[key] = None
         raw, final = calc_totals(data)
         if "total_raw" in fields:
-            fields["total_raw"].value = "" if raw is None else str(raw)
+            fields["total_raw"].value = "" if raw is None else fmt_num(raw)
         if "total_final" in fields:
-            fields["total_final"].value = "" if final is None else str(final)
+            fields["total_final"].value = "" if final is None else fmt_num(final)
         try:
             for k in ("total_raw", "total_final"):
                 if k in fields:
@@ -1329,23 +1348,23 @@ class ScoreTrackerApp:
         data = {"exam_name": name, "exam_date": date_text,
                 "remark": (fields["remark"].value or "").strip()}
 
-        required_scores = {s["key"]: s["full"] for s in SUBJECTS}
+        required_scores = {s["key"]: s["full"] for s in SUBJECTS if not s["has_raw"]}
         for key, full in required_scores.items():
             val = text(key)
             if not val:
                 errors[key] = "必填"
                 continue
             try:
-                n = int(val)
+                n = float(val)
             except ValueError:
-                errors[key] = "需为整数"
+                errors[key] = "需为数字（可含小数）"
                 continue
             if n < 0:
                 errors[key] = "不能小于 0"
             elif n > full:
                 errors[key] = f"不能超过 {full}"
             else:
-                data[key] = n
+                data[key] = tidy_num(n)
 
         for key, full in (("chem_raw", 100), ("chem_final", 100),
                           ("bio_raw", 100), ("bio_final", 100)):
@@ -1354,16 +1373,16 @@ class ScoreTrackerApp:
                 errors[key] = "必填"
                 continue
             try:
-                n = int(val)
+                n = float(val)
             except ValueError:
-                errors[key] = "需为整数"
+                errors[key] = "需为数字（可含小数）"
                 continue
             if n < 0:
                 errors[key] = "不能小于 0"
             elif n > full:
                 errors[key] = f"不能超过 {full}"
             else:
-                data[key] = n
+                data[key] = tidy_num(n)
 
         for s in SUBJECTS:
             key = s["key"] + "_rank"
@@ -1614,7 +1633,7 @@ class ScoreTrackerApp:
                 return None
             if isinstance(v, str) and not v.strip():
                 return None
-            return int(float(v))
+            return tidy_num(v)
         except Exception:
             return None
 

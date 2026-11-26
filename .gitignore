@@ -24,3 +24,6 @@ python/export/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 临时凭据文件（禁止提交）
+_st_cred*.txt
