@@ -312,7 +312,17 @@ def series_color(pal: dict, color_key: str) -> str:
     return pal["charts"].get(color_key, pal["primary"])
 
 
-def tooltip_value_line(spec: dict, label: str, val) -> str:
+def full_score_of(field: str):
+    """字段对应的满分：总分 750，语数英 150，物化生 100"""
+    if field in ("total_final", "total_raw"):
+        return FULL_TOTAL_FINAL
+    for s in SUBJECTS:
+        if field == s["key"] or field in (s["key"] + "_raw", s["key"] + "_final"):
+            return s["full"]
+    return None
+
+
+def tooltip_value_line(spec: dict, label: str, val, field: str | None = None) -> str:
     """悬浮提示里的数值行：分数显示本次成绩，排名显示本次排名"""
     v = fmt_num(val)
     if spec["rank"]:
@@ -320,6 +330,20 @@ def tooltip_value_line(spec: dict, label: str, val) -> str:
     if len(spec["series"]) > 1:
         return f"{label}：{v}"
     return f"分数：{v}"
+
+
+def tooltip_rate_line(spec: dict, val, field: str | None) -> str | None:
+    """悬浮提示里的得分率行：得分 / 满分；排名图不显示"""
+    if spec["rank"] or not field:
+        return None
+    full = full_score_of(field)
+    if not full:
+        return None
+    try:
+        rate = float(val) / full * 100
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    return f"得分率：{rate:.1f}%（{fmt_num(val)}/{fmt_num(full)}）"
 
 
 def plotly_figure(records: list[dict], spec: dict, pal: dict) -> go.Figure:
@@ -333,8 +357,12 @@ def plotly_figure(records: list[dict], spec: dict, pal: dict) -> go.Figure:
                 continue
             xs.append(i)
             ys.append(float(val))
-            custom.append([f"{rec['exam_name']} | {rec['exam_date']}",
-                           tooltip_value_line(spec, label, val)])
+            lines = [f"{rec['exam_name']} | {rec['exam_date']}",
+                     tooltip_value_line(spec, label, val, field)]
+            rate = tooltip_rate_line(spec, val, field)
+            if rate:
+                lines.append(rate)
+            custom.append("<br>".join(lines))
             y_max = max(y_max, float(val))
         color = series_color(pal, color_key)
         fig.add_trace(go.Scatter(
@@ -342,7 +370,7 @@ def plotly_figure(records: list[dict], spec: dict, pal: dict) -> go.Figure:
             line=dict(color=color, width=2, shape="spline", smoothing=0.65),
             marker=dict(size=6, color=color, line=dict(width=0)),
             customdata=custom,
-            hovertemplate="%{customdata[0]}<br>%{customdata[1]}<extra></extra>",
+            hovertemplate="%{customdata}<extra></extra>",
         ))
     fig.update_layout(
         paper_bgcolor=pal["surface1"], plot_bgcolor=pal["surface1"],
@@ -643,7 +671,14 @@ class ScoreTrackerApp:
             return
         self.main_kind = kind
         self._refresh_nav()
-        self._rebuild_content()
+        try:
+            self._rebuild_content()
+        except Exception as ex:
+            # 任一页面构建失败时回退，避免界面卡死且状态与画面不一致
+            self.main_kind = "score" if kind == "rank" else "rank"
+            self._refresh_nav()
+            self._toast(f"切换失败：{ex}")
+            self.page.update()
 
     def _table_toggle_btn(self):
         return SoftIconButton(icon("TABLE_CHART"), self._toggle_table, self.pal,
@@ -771,6 +806,36 @@ class ScoreTrackerApp:
             self.rank_index = idx
             self.current_chart_key = RANK_CHARTS[idx]["key"]
 
+    def _empty_page(self, header, title, hint_text):
+        pal = self.pal
+        empty = ft.Container(
+            expand=True, alignment=ft.alignment.center,
+            content=ft.Column(
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=8,
+                alignment=ft.MainAxisAlignment.CENTER,
+                controls=[
+                    ft.Icon(icon("INSIGHTS"), size=42, color=with_alpha(pal["text2"], 0.55)),
+                    ft.Text(title, size=14, color=pal["text2"]),
+                    ft.Text(hint_text, size=11.5, color=pal["placeholder"]),
+                ],
+            ),
+        )
+        return ft.Column([header, empty], expand=True, spacing=10)
+
+    def _legend_row(self, spec: dict):
+        """多序列图表的自绘图例（Flet LineChart 无原生图例）"""
+        pal = self.pal
+        items = []
+        for label, color_key, _field in spec["series"]:
+            items.append(ft.Row(spacing=6, tight=True, controls=[
+                ft.Container(width=9, height=9, border_radius=5,
+                             bgcolor=series_color(pal, color_key)),
+                ft.Text(label, size=11.5, color=pal["text"]),
+            ]))
+        return ft.Row(spacing=16, wrap=True, run_spacing=6,
+                      vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                      controls=items)
+
     def _build_chart_page(self, spec: dict):
         pal = self.pal
         header = ft.Row(
@@ -784,24 +849,27 @@ class ScoreTrackerApp:
             ],
         )
         if len(self.records) < 2:
-            empty = ft.Container(
-                expand=True, alignment=ft.alignment.center,
-                content=ft.Column(
-                    horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=8,
-                    alignment=ft.MainAxisAlignment.CENTER,
-                    controls=[
-                        ft.Icon(icon("INSIGHTS"), size=42, color=with_alpha(pal["text2"], 0.55)),
-                        ft.Text("记录不足 2 条，无法生成趋势图", size=14, color=pal["text2"]),
-                        ft.Text("点击左侧「添加成绩」录入考试记录，或导入 CSV", size=11.5,
-                                color=pal["placeholder"]),
-                    ],
-                ),
-            )
-            return ft.Column([header, empty], expand=True, spacing=10)
+            return self._empty_page(header, "记录不足 2 条，无法生成趋势图",
+                                    "点击左侧「添加成绩」录入考试记录，或导入 CSV")
+
+        data = self._chart_data_for(spec)
+        if len(data) < 2:
+            if spec["rank"]:
+                title = "这张排名图暂无可绘制的数据"
+                hint = "单科排名为选填，在「添加成绩」里填写对应排名后即可生成折线"
+            else:
+                title = "这张图暂无可绘制的数据"
+                hint = "请检查对应科目的分数是否已填写完整"
+            return self._empty_page(header, title, hint)
 
         body = ft.Container(expand=True, alignment=ft.alignment.center,
                             content=self._build_flet_chart(spec))
-        return ft.Column([header, body], expand=True, spacing=10)
+        blocks = [header]
+        if len(spec["series"]) > 1:
+            blocks.append(self._legend_row(spec))
+        blocks.append(body)
+        return ft.Column(blocks, expand=True, spacing=10)
+
 
     # ------------------------------------------------------------------ Flet 折线图
     def _chart_data_for(self, spec: dict) -> list[dict]:
@@ -812,6 +880,9 @@ class ScoreTrackerApp:
     def _build_flet_chart(self, spec: dict):
         pal = self.pal
         data = self._chart_data_for(spec)
+        if not data:
+            # 防御：无有效数据时不要进入坐标轴计算（rank 图 max() 会抛异常）
+            return ft.Container(height=self.chart_height)
         bottom_labels = [ft.ChartAxisLabel(
             value=i, label=ft.Text(str(i), size=10, color=pal["text2"])) for i in range(1, len(data) + 1)]
 
@@ -822,8 +893,10 @@ class ScoreTrackerApp:
             for i, rec in enumerate(data, start=1):
                 val = rec[field]
                 y = float(val) * (-1 if spec["rank"] else 1)
-                tooltip = (f"{rec['exam_name']} | {rec['exam_date']}\n"
-                           f"{tooltip_value_line(spec, label, val)}")
+                tooltip = f"{rec['exam_name']} | {rec['exam_date']}\n{tooltip_value_line(spec, label, val, field)}"
+                rate = tooltip_rate_line(spec, val, field)
+                if rate:
+                    tooltip += f"\n{rate}"
                 points.append(ft.LineChartDataPoint(
                     x=i, y=y, tooltip=tooltip, show_tooltip=True,
                     point=ft.ChartCirclePoint(radius=3, color=color),
@@ -858,7 +931,7 @@ class ScoreTrackerApp:
             bgcolor=pal["surface1"],
             tooltip_bgcolor=pal["surface2"],
             tooltip_rounded_radius=6,
-            tooltip_max_content_width=240,
+            tooltip_max_content_width=290,
             tooltip_margin=10, tooltip_padding=10,
             tooltip_show_on_top_of_chart_box_area=False,
             left_axis=ft.ChartAxis(show_labels=True, labels=left_labels,
@@ -1090,7 +1163,7 @@ class ScoreTrackerApp:
             rows=rows,
             heading_row_color=pal["surface2"],
             heading_row_height=38, data_row_min_height=42, data_row_max_height=42,
-            divider_thickness=0.5, divider_color=pal["border"],
+            divider_thickness=0.5, horizontal_lines=ft.BorderSide(0.5, pal["border"]),
             horizontal_margin=8, column_spacing=12,
             bgcolor=pal["surface1"],
         )
@@ -1445,7 +1518,8 @@ class ScoreTrackerApp:
         spec = self._current_spec()
         data = self._chart_data_for(spec)
         if len(data) < 2:
-            self._toast("当前图表有效数据不足 2 条")
+            reason = "该科排名尚未填写" if spec["rank"] else "对应分数未填写完整"
+            self._toast(f"「{spec['short']}」有效数据不足 2 条（{reason}）")
             return
         try:
             fig = plotly_figure(data, spec, self.pal)
@@ -1744,6 +1818,13 @@ def _selftest():
             assert len(fig.data) == len(spec["series"]), spec["key"]
         log("18 张图表构建 OK")
 
+        r1 = tooltip_rate_line(SCORE_CHARTS[3], 112.5, "chinese")
+        r2 = tooltip_rate_line(SCORE_CHARTS[1], 596, "total_final")
+        assert r1 == "得分率：75.0%（112.5/150）", r1
+        assert r2 == "得分率：79.5%（596/750）", r2
+        assert tooltip_rate_line(RANK_CHARTS[0], 28, "chinese_rank") is None
+        log(f"得分率计算 OK：{r1}｜{r2}")
+
         # Flet 控件层也要自检：图表 API 参数写错会在运行时才炸，这里提前暴露
         ui = ScoreTrackerApp.__new__(ScoreTrackerApp)
         ui.pal = dict(LIGHT)
@@ -1753,6 +1834,25 @@ def _selftest():
             chart = ui._build_flet_chart(spec)
             assert isinstance(chart, ft.LineChart), spec["key"]
         log("18 张 Flet 折线图控件实例化 OK")
+
+        # 标签页 / 数据表 / 缺排名数据的分支也要能构建（历史 bug：DataTable 参数、rank 图空数据）
+        ui.main_kind, ui.score_index, ui.rank_index = "score", 0, 0
+        for kind in ("score", "rank"):
+            ui.main_kind = kind
+            ui._build_tabs()
+        ui.main_kind = "score"
+        ui._build_table()
+        no_rank = [{**r, "chinese_rank": None, "math_rank": None, "english_rank": None,
+                    "physics_rank": None, "chem_rank": None, "bio_rank": None}
+                   for r in recs]
+        ui.records, ui.main_kind = no_rank, "rank"
+        ui._build_tabs()
+        ui.records, ui.main_kind = recs, "score"
+        page_ctrl = ui._build_chart_page(SCORE_CHARTS[0])
+        legend = [c for c in page_ctrl.controls
+                  if isinstance(c, ft.Row) and len(getattr(c, "controls", [])) == 6]
+        assert legend, "图例缺失"
+        log("标签页 / 数据表 / 无排名数据分支 / 六科图例 构建 OK")
 
         EXPORT_DIR.mkdir(parents=True, exist_ok=True)
         png = EXPORT_DIR / "_selftest.png"
