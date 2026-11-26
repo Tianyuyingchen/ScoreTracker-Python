@@ -862,7 +862,7 @@ class ScoreTrackerApp:
             tooltip_margin=10, tooltip_padding=10,
             tooltip_show_on_top_of_chart_box_area=False,
             left_axis=ft.ChartAxis(show_labels=True, labels=left_labels,
-                                   labels_size=34, title=left_title, title_size=10, show_labels_if_they_fit=True),
+                                   labels_size=34, title=left_title, title_size=10),
             bottom_axis=ft.ChartAxis(labels=bottom_labels, labels_size=26,
                                      title=ft.Text("考试次序", size=10, color=pal["text2"]),
                                      title_size=10),
@@ -1736,13 +1736,23 @@ def _selftest():
         log(f"数据库：{DB_PATH}")
         log(f"导出目录：{EXPORT_DIR}")
         log(f"记录数：{len(recs)}")
-        log(f"赋前/赋后：{recs[0]['total_raw']}/{recs[0]['total_final']}")
+        log(f"赋前/赋后：{fmt_num(recs[0]['total_raw'])}/{fmt_num(recs[0]['total_final'])}")
 
         for spec in SCORE_CHARTS + RANK_CHARTS:
             data = [r for r in recs if all(r.get(s[2]) is not None for s in spec["series"])]
             fig = plotly_figure(data, spec, LIGHT)
             assert len(fig.data) == len(spec["series"]), spec["key"]
         log("18 张图表构建 OK")
+
+        # Flet 控件层也要自检：图表 API 参数写错会在运行时才炸，这里提前暴露
+        ui = ScoreTrackerApp.__new__(ScoreTrackerApp)
+        ui.pal = dict(LIGHT)
+        ui.records = recs
+        ui.chart_width, ui.chart_height = 900, 420
+        for spec in SCORE_CHARTS + RANK_CHARTS:
+            chart = ui._build_flet_chart(spec)
+            assert isinstance(chart, ft.LineChart), spec["key"]
+        log("18 张 Flet 折线图控件实例化 OK")
 
         EXPORT_DIR.mkdir(parents=True, exist_ok=True)
         png = EXPORT_DIR / "_selftest.png"
